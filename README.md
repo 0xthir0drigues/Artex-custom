@@ -345,4 +345,3 @@ Coloque os arquivos licenciados no diretório configurado por `ARTEX_TOOL_RUNNER
 ## Licença
 
 Consulte o arquivo [LICENSE](LICENSE).
-
