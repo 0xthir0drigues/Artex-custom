@@ -1,0 +1,16 @@
+.git
+.github
+.idea
+.vscode
+data
+web/node_modules
+web/.next
+web/out
+server/webui/dist
+screenshots
+*.log
+.env
+config.json
+deploy/tool-runner/drivers/*
+!deploy/tool-runner/drivers/.gitignore
+!deploy/tool-runner/drivers/README.md

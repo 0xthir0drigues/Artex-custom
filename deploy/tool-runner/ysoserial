@@ -1,0 +1,60 @@
+#!/bin/sh
+set -eu
+
+readonly jar=/opt/artex/ysoserial/ysoserial-all.jar
+
+run_ysoserial() {
+	/opt/artex/java/bin/java \
+		--add-opens=java.base/java.util=ALL-UNNAMED \
+		--add-opens=java.base/java.net=ALL-UNNAMED \
+		--add-opens=java.base/java.lang.reflect=ALL-UNNAMED \
+		--add-opens=java.base/java.text=ALL-UNNAMED \
+		--add-opens=java.desktop/java.awt.font=ALL-UNNAMED \
+		--add-opens=java.management/javax.management=ALL-UNNAMED \
+		--add-exports=java.xml/com.sun.org.apache.xalan.internal.xsltc.trax=ALL-UNNAMED \
+		--add-exports=java.xml/com.sun.org.apache.xalan.internal.xsltc.runtime=ALL-UNNAMED \
+		--add-exports=java.xml/com.sun.org.apache.xml.internal.serializer=ALL-UNNAMED \
+		--add-exports=java.xml/com.sun.org.apache.xml.internal.dtm=ALL-UNNAMED \
+		--add-opens=jdk.unsupported/sun.misc=ALL-UNNAMED \
+		-jar "$jar" "$@"
+}
+
+usage() {
+	printf '%s\n' \
+		'Usage:' \
+		'  ysoserial --list' \
+		'  ysoserial --output <file> <gadget> <command>' >&2
+}
+
+if [ "$#" -eq 1 ] && [ "$1" = "--list" ]; then
+	run_ysoserial 2>&1 || true
+	exit 0
+fi
+
+if [ "$#" -ne 4 ] || [ "$1" != "--output" ]; then
+	usage
+	exit 64
+fi
+
+output=$2
+shift 2
+working_directory=$(pwd -P)
+requested_parent=$(dirname -- "$output")
+if ! output_parent=$(realpath -e -- "$requested_parent"); then
+	printf 'ysoserial output directory does not exist: %s\n' "$requested_parent" >&2
+	exit 65
+fi
+case "$output_parent" in
+	"$working_directory" | "$working_directory"/*) ;;
+	*)
+		printf 'ysoserial output must remain inside %s\n' "$working_directory" >&2
+		exit 65
+		;;
+esac
+umask 077
+temporary="${output}.tmp.$$"
+trap 'rm -f -- "$temporary"' EXIT HUP INT TERM
+run_ysoserial "$@" >"$temporary"
+mv -f -- "$temporary" "$output"
+trap - EXIT HUP INT TERM
+printf 'Wrote %s bytes to %s\n' "$(wc -c <"$output")" "$output"

@@ -1,0 +1,31 @@
+services:
+  # This overlay deliberately leaves only the real DeepSeek route enabled.
+  # llm-mock may still be started by the regular QA dependency graph, but the
+  # gateway has no model route that can reach it.
+  llm-gateway:
+    environment:
+      LITELLM_DEEPSEEK_MODEL: ${LITELLM_DEEPSEEK_MODEL:?set LITELLM_DEEPSEEK_MODEL in .env}
+      LITELLM_DEEPSEEK_API_KEY: ${LITELLM_DEEPSEEK_API_KEY:?set LITELLM_DEEPSEEK_API_KEY in .env}
+      LITELLM_CHATGPT_MODEL: ""
+      LITELLM_LOCAL_MODEL: ""
+      LITELLM_LOCAL_API_BASE: ""
+      LITELLM_LOCAL_API_KEY: ""
+
+  searxng-real-llm-e2e:
+    build:
+      context: .
+      target: searxng-real-llm-e2e-test
+    depends_on:
+      artex:
+        condition: service_healthy
+      searxng:
+        condition: service_healthy
+    environment:
+      ARTEX_BASE_URL: http://artex:8787
+      ARTEX_SMOKE_PASSWORD: ${ARTEX_SMOKE_PASSWORD:-Real-LLM-E2E-2026!}
+      ARTEX_EXPECTED_MODEL: artex-deepseek
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [backend]
+    profiles: ["test"]

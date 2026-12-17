@@ -1,0 +1,494 @@
+name: ${COMPOSE_PROJECT_NAME:-artex}
+
+services:
+  postgres:
+    image: postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-artex}
+      POSTGRES_USER: ${POSTGRES_USER:-artex}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    security_opt:
+      - no-new-privileges:true
+    shm_size: 128mb
+    networks:
+      - backend
+
+  litellm-db:
+    image: postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: litellm
+      POSTGRES_USER: litellm
+      POSTGRES_PASSWORD: ${LITELLM_POSTGRES_PASSWORD:?set LITELLM_POSTGRES_PASSWORD in .env}
+    volumes:
+      - litellm_postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    security_opt:
+      - no-new-privileges:true
+    shm_size: 128mb
+    networks:
+      - backend
+
+  llm-gateway:
+    image: artex-litellm-gateway:local
+    build:
+      context: .
+      dockerfile: deploy/litellm/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      litellm-db:
+        condition: service_healthy
+      llm-shield:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://litellm:${LITELLM_POSTGRES_PASSWORD}@litellm-db:5432/litellm
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
+      LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?set LITELLM_SALT_KEY in .env}
+      LITELLM_DEEPSEEK_MODEL: ${LITELLM_DEEPSEEK_MODEL:-}
+      LITELLM_DEEPSEEK_API_KEY: ${LITELLM_DEEPSEEK_API_KEY:-}
+      LITELLM_CHATGPT_MODEL: ${LITELLM_CHATGPT_MODEL:-}
+      LITELLM_LOCAL_MODEL: ${LITELLM_LOCAL_MODEL:-}
+      LITELLM_LOCAL_API_BASE: ${LITELLM_LOCAL_API_BASE:-}
+      LITELLM_LOCAL_API_KEY: ${LITELLM_LOCAL_API_KEY:-}
+      CHATGPT_TOKEN_DIR: /tokens/chatgpt
+      CHATGPT_AUTH_FILE: auth.json
+      LLM_SHIELD_PROXY_API_KEY: ${LLM_SHIELD_API_KEY:?set LLM_SHIELD_API_KEY in .env}
+      LLM_PSEUDONYMIZATION_ENABLED: ${LLM_PSEUDONYMIZATION_ENABLED:-true}
+      STORE_PROMPTS_IN_SPEND_LOGS: ${LITELLM_STORE_PROMPTS_IN_SPEND_LOGS:-true}
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+      # LiteLLM is reachable only on the internal backend network. Trust the
+      # TLS edge's forwarded scheme so UI redirects retain HTTPS and host port.
+      FORWARDED_ALLOW_IPS: "*"
+    volumes:
+      - ./deploy/litellm/config.yaml:/app/config.yaml:ro
+      - ./deploy/litellm/entrypoint.sh:/app/artex-litellm-entrypoint.sh:ro
+      - chatgpt_auth:/tokens/chatgpt
+    entrypoint: ["/bin/sh", "/app/artex-litellm-entrypoint.sh"]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+      - /var/lib/litellm:rw,noexec,nosuid,size=128m,uid=65532,gid=65532,mode=0750
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness')"]
+      interval: 5s
+      timeout: 5s
+      start_period: 30s
+      retries: 24
+    networks:
+      - backend
+      - egress
+
+  chatgpt-auth-permissions:
+    image: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+    profiles: ["chatgpt-auth"]
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      # CAP_CHOWN is intentionally the only retained capability. Reclaim the
+      # directory before chmod: after chowning it to 65532, root without
+      # CAP_FOWNER can no longer change its mode on subsequent wizard runs.
+      - mkdir -p /tokens/chatgpt && chown 0:0 /tokens/chatgpt && chmod 0700 /tokens/chatgpt && chown 65532:65532 /tokens/chatgpt
+    volumes:
+      - chatgpt_auth:/tokens/chatgpt
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+    network_mode: none
+
+  chatgpt-auth:
+    image: artex-litellm-gateway:local
+    profiles: ["chatgpt-auth"]
+    depends_on:
+      chatgpt-auth-permissions:
+        condition: service_completed_successfully
+    environment:
+      CHATGPT_TOKEN_DIR: /tokens/chatgpt
+      CHATGPT_AUTH_FILE: auth.json
+    entrypoint: ["python3"]
+    command: ["/app/authenticate_chatgpt.py"]
+    volumes:
+      - chatgpt_auth:/tokens/chatgpt
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,uid=65532,gid=65532,mode=0700
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    networks:
+      - egress
+
+  llm-shield:
+    image: ghcr.io/ninadphalak/llm-shield-proxy:v1.8.0@sha256:cdf1f0c5f7ff8e5b40cbdefee4c35297d5d7570498826c621c608f296e5c4e13
+    restart: unless-stopped
+    environment:
+      # This key authenticates only LiteLLM's internal guardrail calls. The
+      # Shield has no provider credential and is not published to the host.
+      VALID_VIRTUAL_KEYS: ${LLM_SHIELD_API_KEY:?set LLM_SHIELD_API_KEY in .env}
+      # Keep synthetic identities deterministic across service restarts. The
+      # request-scoped reversible vault itself intentionally remains in memory.
+      SHIELD_ENCRYPTION_KEY: ${LLM_SHIELD_ENCRYPTION_KEY:?set LLM_SHIELD_ENCRYPTION_KEY in .env}
+      CUSTOM_REGEX_PATH: /etc/llm-shield/custom-regex.yaml
+      SHIELD_DEFAULT_MASKING_MODE: SYNTHETIC
+      ENABLE_TIER2_ENTROPY: ${LLM_SHIELD_ENABLE_ENTROPY:-false}
+      # LiteLLM sends the complete conversation to the guard API. Agentic
+      # campaigns routinely exceed the Shield's small single-message defaults;
+      # these bounded, configurable ceilings keep pseudonymization fail-closed
+      # without rejecting a healthy long-running task.
+      MAX_PAYLOAD_SIZE_BYTES: ${LLM_SHIELD_MAX_PAYLOAD_SIZE_BYTES:-10485760}
+      PAYLOAD_MAX_SCAN_CHARS: ${LLM_SHIELD_MAX_SCAN_CHARS:-8388608}
+      GUARD_MAX_TEXTS_PER_REQUEST: ${LLM_SHIELD_GUARD_MAX_TEXTS:-4096}
+      GUARD_MAX_TOTAL_TEXT_CHARS: ${LLM_SHIELD_GUARD_MAX_TOTAL_TEXT_CHARS:-8388608}
+      ENABLE_TIER3_ONNX_NER: "false"
+      ENABLE_RESPONSE_PII_REDACTION: "false"
+      # The Envoy ext_proc socket is not used by the LiteLLM HTTP integration
+      # and cannot be created in this read-only container.
+      ENABLE_EXT_PROC: "false"
+    volumes:
+      - ./deploy/llm-shield/custom-regex.yaml:/etc/llm-shield/custom-regex.yaml:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,uid=10001,gid=10001,mode=0700
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 5s
+      timeout: 5s
+      start_period: 15s
+      retries: 12
+    networks:
+      - backend
+
+  searxng:
+    image: docker.io/searxng/searxng@sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0
+    restart: unless-stopped
+    user: "977:977"
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?set SEARXNG_SECRET in .env}
+      FORCE_OWNERSHIP: "false"
+      XDG_CACHE_HOME: /var/cache/searxng
+    volumes:
+      - ./deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,uid=977,gid=977,mode=0700
+      - /var/cache/searxng:rw,noexec,nosuid,nodev,size=128m,uid=977,gid=977,mode=0750
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 768m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "/usr/local/searxng/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 12
+    networks:
+      - search-control
+      - search-egress
+
+  gateway-key-init:
+    build:
+      context: .
+      target: gateway-key-init
+    restart: "no"
+    depends_on:
+      llm-gateway:
+        condition: service_healthy
+    environment:
+      LITELLM_URL: http://llm-gateway:4000
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
+      LITELLM_CLIENT_MAX_BUDGET: ${ARTEX_LLM_MAX_BUDGET:-100}
+      LITELLM_CLIENT_BUDGET_DURATION: ${ARTEX_LLM_BUDGET_DURATION:-30d}
+      LITELLM_CLIENT_RPM_LIMIT: ${ARTEX_LLM_RPM_LIMIT:-120}
+      LITELLM_CLIENT_TPM_LIMIT: ${ARTEX_LLM_TPM_LIMIT:-1000000}
+      LITELLM_CLIENT_KEY_FILE: /var/lib/artex-gateway/client.key
+      LITELLM_CLIENT_MODELS_FILE: /var/lib/artex-gateway/models
+    volumes:
+      - gateway_client_secret:/var/lib/artex-gateway
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - backend
+
+  tool-runner-init:
+    image: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+    restart: "no"
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      # Reclaim ownership before chmod. With only CAP_CHOWN retained, root can
+      # no longer chmod the directories after assigning them to UID 10001.
+      - mkdir -p /run/tool-runner /workspace/shared && chown 0:0 /run/tool-runner /workspace/shared && chmod 0750 /run/tool-runner && chmod 0700 /workspace/shared && chown 10001:10001 /run/tool-runner /workspace/shared
+    volumes:
+      - tool_runner_socket:/run/tool-runner
+      - tool_runner_workspace:/workspace/shared
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+    network_mode: none
+
+  browser-runner-init:
+    image: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+    restart: "no"
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - mkdir -p /run/browser-runner && chown 0:0 /run/browser-runner && chmod 0770 /run/browser-runner && chown 1000:10001 /run/browser-runner
+    volumes:
+      - browser_runner_socket:/run/browser-runner
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+    network_mode: none
+
+  browser-runner:
+    build:
+      context: .
+      target: browser-runner
+    restart: unless-stopped
+    init: true
+    depends_on:
+      browser-runner-init:
+        condition: service_completed_successfully
+    user: "1000:10001"
+    environment:
+      ARTEX_BROWSER_RUNNER_SOCKET: /run/browser-runner/runner.sock
+      ARTEX_BROWSER_RUNNER_MAX_SESSIONS: ${ARTEX_BROWSER_RUNNER_MAX_SESSIONS:-4}
+      ARTEX_BROWSER_RUNNER_IDLE_SECONDS: ${ARTEX_BROWSER_RUNNER_IDLE_SECONDS:-900}
+      ARTEX_BROWSER_RUNNER_RESPONSE_CACHE_BYTES: ${ARTEX_BROWSER_RUNNER_RESPONSE_CACHE_BYTES:-67108864}
+      HOME: /home/pwuser
+    volumes:
+      - browser_runner_socket:/run/browser-runner
+    read_only: true
+    tmpfs:
+      - /tmp:rw,exec,nosuid,size=512m,uid=1000,gid=10001,mode=0700
+      - /home/pwuser:rw,noexec,nosuid,size=256m,uid=1000,gid=10001,mode=0700
+    cap_drop:
+      - ALL
+    cap_add:
+      - SYS_CHROOT
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./deploy/browser-runner/seccomp_profile.json
+    pids_limit: 768
+    mem_limit: ${ARTEX_BROWSER_RUNNER_MEMORY_LIMIT:-2g}
+    cpus: 2.0
+    shm_size: ${ARTEX_BROWSER_RUNNER_SHM_SIZE:-1gb}
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "node", "-e", "const http=require('http');const r=http.request({socketPath:'/run/browser-runner/runner.sock',path:'/healthz'},x=>process.exit(x.statusCode===200?0:1));r.on('error',()=>process.exit(1));r.end()"]
+      interval: 5s
+      timeout: 5s
+      start_period: 20s
+      retries: 12
+    networks:
+      - egress
+      - tool-runner-control
+
+  tool-runner:
+    build:
+      context: .
+      target: tool-runner
+    restart: unless-stopped
+    depends_on:
+      tool-runner-init:
+        condition: service_completed_successfully
+    environment:
+      ARTEX_TOOL_RUNNER_SOCKET: /run/tool-runner/runner.sock
+      ARTEX_TOOL_RUNNER_WORKSPACE: /workspace
+      ARTEX_TOOL_RUNNER_SHARED_WORKSPACE: /workspace/shared
+      ARTEX_TOOL_RUNNER_MAX_CONCURRENCY: ${ARTEX_TOOL_RUNNER_MAX_CONCURRENCY:-4}
+      ARTEX_TOOL_RUNNER_MAX_JOBS: ${ARTEX_TOOL_RUNNER_MAX_JOBS:-64}
+      ARTEX_TOOL_RUNNER_MAX_OUTPUT_BYTES: ${ARTEX_TOOL_RUNNER_MAX_OUTPUT_BYTES:-8388608}
+    volumes:
+      - tool_runner_socket:/run/tool-runner
+      - tool_runner_workspace:/workspace/shared
+      - ${ARTEX_TOOL_RUNNER_DRIVERS_DIR:-./deploy/tool-runner/drivers}:/opt/artex/operator-drivers:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m,uid=10001,gid=10001,mode=0700
+      - /workspace:rw,noexec,nosuid,size=${ARTEX_TOOL_RUNNER_WORKSPACE_SIZE:-5g},uid=10001,gid=10001,mode=0700
+    cap_drop:
+      - ALL
+    # NET_RAW is bounded to the four file-capability binaries prepared in the
+    # image (nmap, masscan, tcpdump and ping). All inherited setuid/setgid bits
+    # are stripped at build time; the runner itself remains UID 10001.
+    cap_add:
+      - NET_RAW
+    pids_limit: 1024
+    mem_limit: ${ARTEX_TOOL_RUNNER_MEMORY_LIMIT:-8g}
+    cpus: 2.0
+    stop_grace_period: 10s
+    networks:
+      - egress
+      - tool-runner-control
+
+  artex:
+    image: ${ARTEX_IMAGE:-artex:local}
+    build:
+      context: .
+      target: runtime
+      args:
+        VERSION: ${ARTEX_VERSION:-dev}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      gateway-key-init:
+        condition: service_completed_successfully
+      tool-runner:
+        condition: service_healthy
+      browser-runner:
+        condition: service_healthy
+      searxng:
+        condition: service_healthy
+    environment:
+      ARTEX_PG_DSN: postgres://${POSTGRES_USER:-artex}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-artex}?sslmode=disable
+      ARTEX_LLM_GATEWAY_URL: http://llm-gateway:4000/v1
+      ARTEX_LLM_GATEWAY_MODELS_FILE: /run/artex-gateway/models
+      ARTEX_LLM_GATEWAY_API_KEY_FILE: /run/artex-gateway/client.key
+      ARTEX_LLM_PSEUDONYMIZATION_ENABLED: ${LLM_PSEUDONYMIZATION_ENABLED:-true}
+      ARTEX_TOOL_RUNNER_SOCKET: /run/tool-runner/runner.sock
+      ARTEX_TOOL_RUNNER_SHARED_WORKSPACE: /workspace/shared
+      ARTEX_BROWSER_RUNNER_SOCKET: /run/browser-runner/runner.sock
+      # This endpoint is reachable only over the dedicated internal network and
+      # is sent to Kali jobs only while capture is enabled.
+      ARTEX_TOOL_RUNNER_CAPTURE_PROXY_URL: http://capture-proxy:8788
+      ARTEX_SEARXNG_URL: http://searxng:8080
+      ARTEX_ALLOWED_ORIGINS: ${ARTEX_ALLOWED_ORIGINS:-}
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m,uid=10001,gid=10001
+    volumes:
+      - artex_data:/workspace/runtime-data
+      - artex_private:/workspace/private
+      - gateway_client_secret:/run/artex-gateway:ro
+      - tool_runner_socket:/run/tool-runner:ro
+      - tool_runner_workspace:/workspace/shared
+      - browser_runner_socket:/run/browser-runner:ro
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    stop_grace_period: 15s
+    networks:
+      backend:
+      egress:
+      tool-runner-control:
+        aliases:
+          - capture-proxy
+      search-control:
+
+  tls-init:
+    build:
+      context: .
+      target: tls-init
+    restart: "no"
+    volumes:
+      - tls_certs:/certs
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  edge:
+    image: nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+    restart: unless-stopped
+    depends_on:
+      artex:
+        condition: service_healthy
+      llm-gateway:
+        condition: service_healthy
+      searxng:
+        condition: service_healthy
+      tls-init:
+        condition: service_completed_successfully
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx:rw,noexec,nosuid,size=32m
+      - /var/run:rw,noexec,nosuid,size=8m
+    volumes:
+      - ./deploy/tls/nginx.conf:/etc/nginx/nginx.conf:ro
+      - tls_certs:/etc/artex-tls:ro
+    ports:
+      - "${ARTEX_HTTPS_BIND:-127.0.0.1:8787}:8443"
+      - "${LITELLM_HTTPS_BIND:-127.0.0.1:4000}:8444"
+      - "${SEARXNG_HTTPS_BIND:-127.0.0.1:8080}:8445"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    networks:
+      - backend
+      - ingress
+      - search-control
+
+volumes:
+  postgres_data:
+  artex_data:
+  artex_private:
+  litellm_postgres_data:
+  gateway_client_secret:
+  tool_runner_socket:
+  tool_runner_workspace:
+  browser_runner_socket:
+  tls_certs:
+  chatgpt_auth:
+
+networks:
+  backend:
+    internal: true
+  ingress:
+  egress:
+  tool-runner-control:
+    internal: true
+  search-control:
+    internal: true
+  search-egress:

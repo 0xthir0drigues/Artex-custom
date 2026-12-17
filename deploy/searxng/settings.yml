@@ -1,0 +1,28 @@
+# Deterministic private SearXNG configuration for Artex.  Search terms are not
+# filtered or rewritten here: the enabled SearXNG engines receive the exact
+# query selected by the agent.  The API response is normalized and bounded by
+# Artex before it is returned to the model.
+use_default_settings: true
+
+general:
+  debug: false
+  instance_name: "Artex SearXNG"
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  formats:
+    - html
+    - json
+
+server:
+  # Overridden at runtime by SEARXNG_SECRET.  Keeping a non-empty placeholder
+  # makes this file independently valid without placing a real secret in git.
+  secret_key: "overridden-by-searxng-secret"
+  limiter: false
+  public_instance: false
+  image_proxy: false
+
+outgoing:
+  request_timeout: 10.0
+  max_request_timeout: 20.0

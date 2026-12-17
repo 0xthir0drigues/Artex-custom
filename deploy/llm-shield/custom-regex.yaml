@@ -1,0 +1,20 @@
+# Custom values that must never be sent verbatim to the external model.
+# Patterns use RE2 syntax (no lookbehind or backreferences). The Shield stores
+# each match in a request-scoped in-memory vault, emits a stand-in upstream,
+# and restores the original only on the response path back to Artex.
+custom_patterns:
+  - name: INTERNAL_FQDN
+    # A syntactically broad "word.word" expression also matches source-code
+    # identifiers such as json.loads, headers.get and cookies.set. Those false
+    # positives corrupt model-generated scripts before they can be executed.
+    # Protect country-code domains, common public suffixes, IDNs and the usual
+    # private/lab suffixes. Organization-specific suffixes can be added below.
+    pattern: "(?i)\\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2}|xn--[a-z0-9-]{2,59}|com|net|org|gov|edu|mil|int|io|ai|dev|app|cloud|tech|info|biz|co|me|xyz|online|site|store|internal|local|lan|corp|home|test|example)\\b"
+    description: "DNS names with recognized public, private, or lab suffixes"
+
+  # Single-label hostnames cannot be distinguished reliably from ordinary
+  # words. Add organization-specific conventions here instead of enabling an
+  # unsafe catch-all. Example (uncomment and adapt):
+  # - name: INTERNAL_HOSTNAME
+  #   pattern: "(?i)\\b(?:srv|web|db|app|dc)-[a-z0-9-]{1,50}\\b"
+  #   description: "Organization-specific single-label hostnames"

@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+java_bin=/opt/security-tools/jdbc-java/bin/java
+classes=/opt/security-tools/jdbc-client
+drivers=/opt/security-tools/operator-drivers
+classpath="$classes:/usr/share/java/postgresql.jar:/usr/share/java/mariadb-java-client.jar:/usr/share/java/sqlite-jdbc.jar:/usr/share/java/h2.jar:$drivers/*"
+
+exec "$java_bin" --enable-native-access=ALL-UNNAMED -cp "$classpath" JdbcQuery "$@"

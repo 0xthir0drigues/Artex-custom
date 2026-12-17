@@ -1,0 +1,52 @@
+# backend
+/data/
+*.db
+*.db-wal
+*.db-shm
+config.json
+scheduler_state.json
+__pycache__/
+*.pyc
+*.pyo
+
+# frontend
+web/node_modules/
+web/.next/
+web/tsconfig.tsbuildinfo
+web/next-env.d.ts
+*.local
+
+# development tools
+.playwright-mcp/
+.playwright-cli/
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# os
+.DS_Store
+Thumbs.db
+
+# claude code local state
+.claude/
+
+# Locally built application and embedded frontend artifacts
+/artex
+/server/webui/dist/
+/dist/
+
+# Runtime-generated JWT signing key; never commit it
+/jwt.key
+
+# Local environment, including passwords and API keys
+.env
+.env.demo
+
+# Scheduler and simulation event logs
+*-events.csv
+
+# Local benchmark artifacts
+/bench/
+/Dockerfile.bench
+/Dockerfile.bench.v2

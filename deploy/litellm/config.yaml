@@ -1,0 +1,62 @@
+model_list:
+  # ARTEX_DEEPSEEK_DEPLOYMENT_BEGIN
+  - model_name: artex-deepseek
+    litellm_params:
+      model: os.environ/LITELLM_DEEPSEEK_MODEL
+      api_key: os.environ/LITELLM_DEEPSEEK_API_KEY
+  # ARTEX_DEEPSEEK_DEPLOYMENT_END
+
+  # ARTEX_LOCAL_DEPLOYMENT_BEGIN
+  - model_name: artex-local
+    litellm_params:
+      model: os.environ/LITELLM_LOCAL_MODEL
+      api_key: os.environ/LITELLM_LOCAL_API_KEY
+      api_base: os.environ/LITELLM_LOCAL_API_BASE
+  # ARTEX_LOCAL_DEPLOYMENT_END
+
+  # ARTEX_CHATGPT_DEPLOYMENT_BEGIN
+  # Optional gateway-owned ChatGPT/Codex subscription. A non-empty model opts
+  # into this route; the entrypoint then requires valid volume-backed OAuth.
+  - model_name: artex-codex
+    model_info:
+      mode: responses
+    litellm_params:
+      model: os.environ/LITELLM_CHATGPT_MODEL
+      # Artex uses thinking.type=disabled on internal summarization calls.
+      # ChatGPT subscription routes do not accept that provider-specific field,
+      # so remove only this known incompatibility instead of globally hiding
+      # every unsupported parameter.
+      additional_drop_params: ["thinking"]
+  # ARTEX_CHATGPT_DEPLOYMENT_END
+
+# Mandatory reversible pseudonymization. LiteLLM creates an isolated vault id
+# for every request, asks the local Shield to replace sensitive values before
+# routing, and rehydrates the response. Both phases are required; failures are
+# closed so an unavailable Shield never causes raw data to reach the provider.
+guardrails:
+  - guardrail_name: llm-shield
+    litellm_params:
+      guardrail: llm_shield_proxy
+      mode: [pre_call, post_call]
+      default_on: true
+      api_base: http://llm-shield:8000
+      api_key: os.environ/LLM_SHIELD_PROXY_API_KEY
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+  # LiteLLM v1.105+ reads retention from general_settings. Resolve the Compose
+  # setting here; exporting the environment variable alone is insufficient.
+  store_prompts_in_spend_logs: os.environ/STORE_PROMPTS_IN_SPEND_LOGS
+  maximum_spend_logs_retention_period: 30d
+
+litellm_settings:
+  drop_params: false
+  key_alias_pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+  default_key_generate_params:
+    allowed_routes: ["llm_api_routes"]
+  upperbound_key_generate_params:
+    max_budget: 1000
+    budget_duration: 365d
+    rpm_limit: 10000
+    tpm_limit: 10000000

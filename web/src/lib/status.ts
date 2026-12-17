@@ -1,0 +1,135 @@
+// Centralised status → color/label semantics, reused across the whole app.
+
+export type Tone =
+  | "neutral"
+  | "blue"
+  | "sky"
+  | "green"
+  | "amber"
+  | "orange"
+  | "red"
+  | "rose"
+  | "violet"
+  | "slate";
+
+export const toneClasses: Record<Tone, string> = {
+  neutral: "bg-muted text-muted-foreground border-transparent",
+  blue: "bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/20",
+  sky: "bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-500/20",
+  green: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
+  amber: "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/20",
+  orange: "bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/20",
+  red: "bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/20",
+  rose: "bg-rose-600 text-white border-rose-600 dark:bg-rose-600 dark:text-white",
+  violet: "bg-violet-500/15 text-violet-600 dark:text-violet-400 border-violet-500/20",
+  slate: "bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/20",
+};
+
+export const toneDot: Record<Tone, string> = {
+  neutral: "bg-muted-foreground",
+  blue: "bg-blue-500",
+  sky: "bg-sky-500",
+  green: "bg-emerald-500",
+  amber: "bg-amber-500",
+  orange: "bg-orange-500",
+  red: "bg-red-500",
+  rose: "bg-white",
+  violet: "bg-violet-500",
+  slate: "bg-slate-500",
+};
+
+interface StatusMeta {
+  label: string;
+  tone: Tone;
+}
+
+const intent: Record<string, StatusMeta> = {
+  open: { label: "Pending claim", tone: "slate" },
+  running: { label: "In progress", tone: "blue" },
+  paused: { label: "Paused", tone: "amber" },
+  done: { label: "Completed", tone: "green" },
+  blocked: { label: "Execution error", tone: "red" },
+  exhausted: { label: "Budget exhausted", tone: "violet" },
+  stopped: { label: "Stopped", tone: "slate" },
+  deleted: { label: "Deleted", tone: "slate" },
+};
+
+const task: Record<string, StatusMeta> = {
+  created: { label: "Created", tone: "slate" },
+  queued: { label: "Queued", tone: "amber" },
+  running: { label: "In progress", tone: "blue" },
+  paused: { label: "Paused", tone: "amber" },
+  done: { label: "Completed", tone: "green" },
+  failed: { label: "Failed", tone: "red" },
+  timeout: { label: "Timed out", tone: "amber" },
+};
+
+const severity: Record<string, StatusMeta> = {
+  critical: { label: "Critical", tone: "violet" },
+  high: { label: "High", tone: "red" },
+  medium: { label: "Medium", tone: "orange" },
+  low: { label: "Low", tone: "sky" },
+  informational: { label: "Informational", tone: "green" },
+};
+
+const finding: Record<string, StatusMeta> = {
+  pending: { label: "Pending", tone: "amber" },
+  in_progress: { label: "Processing", tone: "blue" },
+  confirmed: { label: "Confirmed", tone: "red" },
+  resolved: { label: "Processed", tone: "green" },
+  fixed: { label: "Resolved", tone: "green" },
+  false_positive: { label: "False positive", tone: "slate" },
+  ignored: { label: "Ignore", tone: "neutral" },
+  duplicate: { label: "Duplicate", tone: "neutral" },
+  risk_accepted: { label: "Risk accepted", tone: "violet" },
+};
+
+const engine: Record<string, StatusMeta> = {
+  exploring: { label: "Exploring", tone: "blue" },
+  paused: { label: "Paused", tone: "amber" },
+  stalled: { label: "Stalled", tone: "red" },
+  idle: { label: "Idle", tone: "neutral" },
+};
+
+const goal: Record<string, StatusMeta> = {
+  open: { label: "In progress", tone: "blue" },
+  met: { label: "Achieved", tone: "green" },
+  abandoned: { label: "Abandoned", tone: "slate" },
+};
+
+const audit: Record<string, StatusMeta> = {
+  allow: { label: "Allow", tone: "green" },
+  block: { label: "Block", tone: "red" },
+};
+
+const node: Record<string, StatusMeta> = {
+  observed: { label: "Observe", tone: "slate" },
+  confirmed: { label: "Confirm", tone: "green" },
+  tombstoned: { label: "Deprecated", tone: "neutral" },
+};
+
+const delivery: Record<string, StatusMeta> = {
+  pending: { label: "Pending", tone: "amber" },
+  sending: { label: "Sending", tone: "blue" },
+  sent: { label: "Delivered", tone: "green" },
+  failed: { label: "Failed", tone: "red" },
+  skipped: { label: "Skipped", tone: "neutral" },
+};
+
+const maps = {
+  intent,
+  task,
+  severity,
+  finding,
+  engine,
+  goal,
+  audit,
+  node,
+  delivery,
+} as const;
+
+export type StatusDomain = keyof typeof maps;
+
+export function statusMeta(domain: StatusDomain, key: string): StatusMeta {
+  return maps[domain][key] ?? { label: key, tone: "neutral" };
+}

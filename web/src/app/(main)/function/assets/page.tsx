@@ -1,0 +1,1316 @@
+"use client";
+
+import * as React from "react";
+
+import {
+  BuildingIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  GlobeIcon,
+  KeyRoundIcon,
+  LayoutTemplateIcon,
+  LinkIcon,
+  Loader2Icon,
+  type LucideIcon,
+  NetworkIcon,
+  RefreshCwIcon,
+  SmartphoneIcon,
+  Trash2Icon,
+} from "lucide-react";
+import { toast } from "sonner";
+
+import { AssetDslSearch } from "@/components/asset-dsl-search";
+import { ScopeTextEditor } from "@/components/scope-text-editor";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { api } from "@/lib/api";
+import { parseCompanyScopeText } from "@/lib/company-scope";
+import { useLocale } from "@/lib/i18n/locale-provider";
+import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+const METHOD_COLOR: Record<string, string> = {
+  GET: "bg-emerald-100 text-emerald-700",
+  POST: "bg-blue-100 text-blue-700",
+  PUT: "bg-amber-100 text-amber-700",
+  PATCH: "bg-orange-100 text-orange-700",
+  DELETE: "bg-red-100 text-red-700",
+  HEAD: "bg-purple-100 text-purple-700",
+  OPTIONS: "bg-slate-100 text-slate-600",
+};
+
+function MethodBadge({ method }: { method: string }) {
+  const m = method.toUpperCase();
+  return (
+    <span
+      className={cn(
+        "inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none",
+        METHOD_COLOR[m] ?? "bg-muted text-muted-foreground",
+      )}
+    >
+      {m || "—"}
+    </span>
+  );
+}
+
+function statusTone(code: number) {
+  if (code >= 500) return "text-red-500";
+  if (code >= 400) return "text-amber-500";
+  if (code >= 300) return "text-blue-500";
+  if (code >= 200) return "text-emerald-500";
+  return "text-muted-foreground";
+}
+
+const PAGE_SIZES = [25, 50, 100, 200];
+const SELECT_ALL_PAGE_SIZE = 200;
+const DELETE_BATCH_SIZE = 500;
+
+const TABS: { key: string; label: string; icon: LucideIcon }[] = [
+  { key: "company", label: "Enterprise", icon: BuildingIcon },
+  { key: "root_domain", label: "Root domain", icon: GlobeIcon },
+  { key: "ip", label: "IP", icon: NetworkIcon },
+  { key: "subdomain", label: "Subdomain", icon: GlobeIcon },
+  { key: "app", label: "Application", icon: SmartphoneIcon },
+  { key: "service", label: "Service", icon: LayoutTemplateIcon },
+  { key: "endpoint", label: "API", icon: LinkIcon },
+];
+
+export default function AssetsPage() {
+  const { t } = useLocale();
+  const [rows, setRows] = React.useState<Asset[]>([]);
+  const [total, setTotal] = React.useState(0);
+  const [companies, setCompanies] = React.useState<Company[]>([]);
+  const [counts, setCounts] = React.useState<Record<string, number>>({});
+  const [tab, setTab] = React.useState("company");
+  const [query, setQuery] = React.useState("");
+  const [loaded, setLoaded] = React.useState(false);
+  const [loading, setLoading] = React.useState(false);
+  const [page, setPage] = React.useState(0);
+  const [size, setSize] = React.useState(50);
+  const [dslError, setDslError] = React.useState("");
+  const [refreshKey, setRefreshKey] = React.useState(0);
+  const assetsRequestRef = React.useRef(0);
+  const [rowsTab, setRowsTab] = React.useState("");
+
+  // asset selection & delete
+  const [selected, setSelected] = React.useState<Set<number>>(new Set());
+  const [deleteIds, setDeleteIds] = React.useState<number[]>([]);
+  const [deleteOpen, setDeleteOpen] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
+  const [selectingAll, setSelectingAll] = React.useState(false);
+  const selectionRequestRef = React.useRef(0);
+
+  // company delete
+  const [companyDeleteTarget, setCompanyDeleteTarget] = React.useState<Company | null>(null);
+  const [companyDeleteAssets, setCompanyDeleteAssets] = React.useState(false);
+  const [companyDeleting, setCompanyDeleting] = React.useState(false);
+
+  // Companies + per-type counts (tab badges) — loaded on demand, no background polling.
+  const loadMeta = React.useCallback(() => {
+    api
+      .companies()
+      .then(setCompanies)
+      .catch(() => {
+        /* Keep the last successful company snapshot on a transient failure. */
+      });
+    api
+      .assetCounts()
+      .then(setCounts)
+      .catch(() => {
+        /* Keep the last successful counters on a transient failure. */
+      });
+  }, []);
+
+  // Manual refresh: reload counts/companies and re-fetch the current page.
+  const refresh = React.useCallback(() => {
+    loadMeta();
+    setRefreshKey((k) => k + 1);
+    setSelected(new Set());
+  }, [loadMeta]);
+
+  const toggleSelect = (id: number) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const openDelete = (ids: number[]) => {
+    const uniqueIds = [...new Set(ids)].filter((id) => Number.isSafeInteger(id) && id > 0);
+    if (uniqueIds.length === 0) return;
+    setDeleteIds(uniqueIds);
+    setDeleteOpen(true);
+  };
+
+  const confirmDelete = async () => {
+    if (deleteIds.length === 0 || deleting) return;
+    setDeleting(true);
+    let deleted = 0;
+    try {
+      for (let offset = 0; offset < deleteIds.length; offset += DELETE_BATCH_SIZE) {
+        const res = await api.deleteAssets(deleteIds.slice(offset, offset + DELETE_BATCH_SIZE));
+        deleted += res.deleted;
+      }
+      toast.success(t("assets.deletedCount", { count: deleted }));
+      setSelected(new Set());
+      refresh();
+    } catch (e) {
+      const error = String((e as Error)?.message ?? e);
+      toast.error(
+        deleted > 0 ? t("assets.deletePartialFailure", { count: deleted, error }) : t("assets.deleteFailed", { error }),
+      );
+      if (deleted > 0) refresh();
+    } finally {
+      setDeleting(false);
+      setDeleteOpen(false);
+      setDeleteIds([]);
+    }
+  };
+
+  const confirmDeleteCompany = async () => {
+    if (!companyDeleteTarget) return;
+    setCompanyDeleting(true);
+    try {
+      const res = await api.deleteCompany(companyDeleteTarget.id, companyDeleteAssets);
+      const msg =
+        companyDeleteAssets && res.assets_deleted > 0
+          ? `Enterprise deleted, also removed ${res.assets_deleted} assets`
+          : "Enterprise deleted";
+      toast.success(msg);
+      refresh();
+    } catch (e) {
+      toast.error("Delete failed: " + String((e as Error)?.message ?? e));
+    } finally {
+      setCompanyDeleting(false);
+      setCompanyDeleteTarget(null);
+      setCompanyDeleteAssets(false);
+    }
+  };
+
+  React.useEffect(() => {
+    loadMeta();
+  }, [loadMeta]);
+
+  // Reset query + page + selection when switching tabs
+  // biome-ignore lint/correctness/useExhaustiveDependencies: tab changes intentionally reset tab-local controls.
+  React.useEffect(() => {
+    selectionRequestRef.current++;
+    setSelectingAll(false);
+    setQuery("");
+    setDslError("");
+    setSelected(new Set());
+    setRows([]);
+    setRowsTab("");
+    setTotal(0);
+    setLoaded(false);
+  }, [tab]);
+
+  // A selection is a snapshot of the active filter. Never carry IDs into a
+  // different query, where "delete selected" would become misleading.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: query changes intentionally invalidate the selection snapshot.
+  React.useEffect(() => {
+    selectionRequestRef.current++;
+    setSelectingAll(false);
+    setSelected(new Set());
+  }, [query]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: these controls intentionally reset server pagination.
+  React.useEffect(() => setPage(0), [tab, size, query]);
+
+  const dslMode = query.trim() !== "";
+
+  // Server-side paginated page loader for the active data tab (company tab excluded).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is an explicit manual-reload trigger.
+  React.useEffect(() => {
+    if (tab === "company") return;
+    const request = ++assetsRequestRef.current;
+    const dsl = query.trim();
+    setLoading(true);
+    const offset = page * size;
+    const run = async () => {
+      try {
+        const r = dsl ? await api.searchAssets(dsl, tab, size, offset) : await api.assets(tab, size, offset);
+        if (assetsRequestRef.current !== request) return;
+        setRows(r.assets);
+        setRowsTab(tab);
+        setTotal(r.total);
+        setDslError("");
+      } catch (e) {
+        if (assetsRequestRef.current !== request) return;
+        setDslError(String((e as Error)?.message ?? e));
+        setRows([]);
+        setRowsTab(tab);
+        setTotal(0);
+      } finally {
+        if (assetsRequestRef.current === request) {
+          setLoading(false);
+          setLoaded(true);
+        }
+      }
+    };
+    const tid = setTimeout(run, dsl ? 400 : 0);
+    return () => {
+      clearTimeout(tid);
+      if (assetsRequestRef.current === request) assetsRequestRef.current++;
+    };
+  }, [tab, page, size, query, refreshKey]);
+
+  React.useEffect(() => {
+    if (tab === "company") return;
+    const lastPage = Math.max(0, Math.ceil(total / size) - 1);
+    if (page > lastPage) setPage(lastPage);
+  }, [page, size, tab, total]);
+
+  const companyById = React.useMemo(() => {
+    const m = new Map<number, string>();
+    for (const c of companies) m.set(c.id, c.name);
+    return m;
+  }, [companies]);
+
+  const companyName = (id?: number) => (id ? (companyById.get(id) ?? "") : "");
+
+  const tabCounts: Record<string, number> = { ...counts, company: companies.length };
+  const totalAssets = Object.values(counts).reduce((a, b) => a + b, 0);
+
+  // rows are already the current server-side page.
+  const tabData = (type: string): Asset[] => (rowsTab === type ? rows : []);
+  const slice = <T,>(list: T[]) => list;
+  const allMatchingSelected = total > 0 && selected.size === total;
+
+  const toggleSelectAllMatching = React.useCallback(async () => {
+    if (tab === "company" || total === 0 || selectingAll) return;
+    if (allMatchingSelected) {
+      selectionRequestRef.current++;
+      setSelected(new Set());
+      return;
+    }
+
+    const request = ++selectionRequestRef.current;
+    const selectedTab = tab;
+    const selectedQuery = query.trim();
+    setSelectingAll(true);
+    try {
+      const ids = new Set<number>();
+      let offset = 0;
+      let expectedTotal = total;
+
+      while (offset < expectedTotal) {
+        const result = selectedQuery
+          ? await api.searchAssets(selectedQuery, selectedTab, SELECT_ALL_PAGE_SIZE, offset)
+          : await api.assets(selectedTab, SELECT_ALL_PAGE_SIZE, offset);
+        if (selectionRequestRef.current !== request) return;
+
+        for (const asset of result.assets) ids.add(asset.id);
+        expectedTotal = result.total;
+        if (result.assets.length === 0) break;
+        offset += result.assets.length;
+      }
+
+      if (selectionRequestRef.current !== request) return;
+      setSelected(ids);
+      toast.success(t("assets.selectedCount", { count: ids.size }));
+    } catch (e) {
+      if (selectionRequestRef.current !== request) return;
+      toast.error(t("assets.selectAllFailed", { error: String((e as Error)?.message ?? e) }));
+    } finally {
+      if (selectionRequestRef.current === request) setSelectingAll(false);
+    }
+  }, [allMatchingSelected, query, selectingAll, t, tab, total]);
+
+  const searchBox = (
+    <AssetDslSearch
+      query={query}
+      onChange={setQuery}
+      loading={loading}
+      error={dslError}
+      count={dslMode ? total : undefined}
+    />
+  );
+
+  return (
+    <div className="flex h-[calc(100vh-6rem)] min-h-0 flex-col gap-4">
+      <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight">Asset</h1>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 sm:justify-end sm:gap-3">
+          <span className="text-sm text-muted-foreground">
+            Total <span className="tabular-nums">{totalAssets}</span> Asset item
+          </span>
+          {tab !== "company" && total > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void toggleSelectAllMatching()}
+              disabled={selectingAll || loading}
+            >
+              {selectingAll && <Loader2Icon className="size-3.5 animate-spin" />}
+              {selectingAll
+                ? t("assets.selectingAll")
+                : allMatchingSelected
+                  ? t("assets.clearSelection")
+                  : t("assets.selectAllFiltered", { count: total })}
+            </Button>
+          )}
+          {selected.size > 0 && (
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => openDelete(Array.from(selected))}
+              disabled={selectingAll}
+            >
+              <Trash2Icon className="size-3.5" /> {t("assets.deleteSelected", { count: selected.size })}
+            </Button>
+          )}
+          <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
+            <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} /> Refresh
+          </Button>
+          <CompanyDialog onSaved={refresh} />
+        </div>
+      </div>
+
+      <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col gap-4">
+        <div className="overflow-x-auto overflow-y-hidden">
+          <TabsList variant="default">
+            {TABS.map((t) => (
+              <TabsTrigger key={t.key} value={t.key}>
+                <t.icon className="size-3.5" />
+                {t.label}
+                <span className="ml-1 tabular-nums text-muted-foreground">{tabCounts[t.key]}</span>
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
+
+        {/* Enterprise */}
+        <TabsContent value="company" className="mt-0 flex min-h-0 flex-1 flex-col">
+          <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
+            <div className="min-h-0 flex-1 overflow-auto">
+              <Table>
+                <TableHeader className="sticky top-0 z-10 bg-card">
+                  <TableRow>
+                    <TableHead>Enterprise</TableHead>
+                    <TableHead className="w-24 text-right">Asset count</TableHead>
+                    <TableHead>Asset scope</TableHead>
+                    <TableHead className="w-36 text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {companies.map((c) => (
+                    <TableRow key={c.id}>
+                      <TableCell>
+                        <div className="flex items-center gap-2">
+                          <CompanyAvatar name={c.name} logo={c.logo} />
+                          <span className="font-medium">{c.name}</span>
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-sm">{c.asset_count}</TableCell>
+                      <TableCell>
+                        {c.scope?.length ? (
+                          <div className="flex flex-wrap gap-1">
+                            {c.scope.map((s, i) => (
+                              <Badge key={i} variant="secondary" className="font-mono text-[11px]">
+                                {s.raw}
+                              </Badge>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">Scope not set</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <EditScopeDialog company={c} onSaved={refresh} />
+                          <AppendScopeDialog company={c} onSaved={refresh} />
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="size-7 text-muted-foreground hover:text-destructive"
+                            onClick={() => {
+                              setCompanyDeleteTarget(c);
+                              setCompanyDeleteAssets(false);
+                            }}
+                            aria-label={`Delete enterprise ${c.name}`}
+                          >
+                            <Trash2Icon className="size-3.5" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                  {companies.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={4} className="py-10 text-center text-sm text-muted-foreground">
+                        No enterprise yet. Click “Add Enterprise” at top right, fill asset scope, and the system will auto-claim matching assets.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          </Card>
+        </TabsContent>
+
+        {/* Root domain */}
+        <TabsContent value="root_domain" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
+          {searchBox}
+          <AssetCard
+            cols={["", "Domain", "ICP Registration", "Affiliated enterprise", ""]}
+            loaded={loaded}
+            total={total}
+            page={page}
+            size={size}
+            onSize={setSize}
+            onPage={setPage}
+            selected={selected}
+            selectingAll={selectingAll}
+            allMatchingSelected={allMatchingSelected}
+            onToggleAll={() => void toggleSelectAllMatching()}
+          >
+            {slice(tabData("root_domain")).map((a) => (
+              <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
+                <TableCell className="w-8 pr-0">
+                  <Checkbox
+                    checked={selected.has(a.id)}
+                    onCheckedChange={() => toggleSelect(a.id)}
+                    disabled={selectingAll}
+                  />
+                </TableCell>
+                <TableCell className="font-mono text-xs font-medium">{a.domain}</TableCell>
+                <TableCell className="text-xs">{a.icp || "—"}</TableCell>
+                <TableCell className="text-xs">
+                  {companyName(a.company_id) || <span className="text-muted-foreground">Unassigned</span>}
+                </TableCell>
+                <TableCell className="w-8 pl-0">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-7 text-muted-foreground hover:text-destructive"
+                    onClick={() => openDelete([a.id])}
+                    aria-label={`Delete Asset ${a.domain || a.id}`}
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+          </AssetCard>
+        </TabsContent>
+
+        {/* IP */}
+        <TabsContent value="ip" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
+          {searchBox}
+          <AssetCard
+            cols={["", "IP", "CSegment", "Domain binding", "Open port", ""]}
+            loaded={loaded}
+            total={total}
+            page={page}
+            size={size}
+            onSize={setSize}
+            onPage={setPage}
+            selected={selected}
+            selectingAll={selectingAll}
+            allMatchingSelected={allMatchingSelected}
+            onToggleAll={() => void toggleSelectAllMatching()}
+          >
+            {slice(tabData("ip")).map((a) => (
+              <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
+                <TableCell className="w-8 pr-0">
+                  <Checkbox
+                    checked={selected.has(a.id)}
+                    onCheckedChange={() => toggleSelect(a.id)}
+                    disabled={selectingAll}
+                  />
+                </TableCell>
+                <TableCell className="font-mono text-xs font-medium">{a.ip}</TableCell>
+                <TableCell className="font-mono text-xs">{a.c_segment || "—"}</TableCell>
+                <TableCell>
+                  <Chips items={a.bound_domains ?? []} mono />
+                </TableCell>
+                <TableCell>
+                  <Chips
+                    items={(a.open_ports ?? []).map((p) => (p.service ? `${p.port}/${p.service}` : String(p.port)))}
+                    mono
+                  />
+                </TableCell>
+                <TableCell className="w-8 pl-0">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-7 text-muted-foreground hover:text-destructive"
+                    onClick={() => openDelete([a.id])}
+                    aria-label={`Delete Asset ${a.ip || a.id}`}
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+          </AssetCard>
+        </TabsContent>
+
+        {/* Subdomain */}
+        <TabsContent value="subdomain" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
+          {searchBox}
+          <AssetCard
+            cols={["", "Domain", "Root domain", "Record type", "Record value", ""]}
+            loaded={loaded}
+            total={total}
+            page={page}
+            size={size}
+            onSize={setSize}
+            onPage={setPage}
+            selected={selected}
+            selectingAll={selectingAll}
+            allMatchingSelected={allMatchingSelected}
+            onToggleAll={() => void toggleSelectAllMatching()}
+          >
+            {slice(tabData("subdomain")).map((a) => (
+              <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
+                <TableCell className="w-8 pr-0">
+                  <Checkbox
+                    checked={selected.has(a.id)}
+                    onCheckedChange={() => toggleSelect(a.id)}
+                    disabled={selectingAll}
+                  />
+                </TableCell>
+                <TableCell className="font-mono text-xs font-medium">{a.domain}</TableCell>
+                <TableCell className="font-mono text-xs">{a.root_domain || "—"}</TableCell>
+                <TableCell className="text-xs">{a.record_type || "—"}</TableCell>
+                <TableCell className="max-w-xs truncate font-mono text-xs">
+                  {(Array.isArray(a.record_value) ? a.record_value.join(", ") : a.record_value) || "—"}
+                </TableCell>
+                <TableCell className="w-8 pl-0">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-7 text-muted-foreground hover:text-destructive"
+                    onClick={() => openDelete([a.id])}
+                    aria-label={`Delete Asset ${a.domain || a.id}`}
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+          </AssetCard>
+        </TabsContent>
+
+        {/* Application */}
+        <TabsContent value="app" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
+          {searchBox}
+          <AssetCard
+            cols={["", "Application name", "Bundle ID", "Category", "ICP Registration", ""]}
+            loaded={loaded}
+            total={total}
+            page={page}
+            size={size}
+            onSize={setSize}
+            onPage={setPage}
+            selected={selected}
+            selectingAll={selectingAll}
+            allMatchingSelected={allMatchingSelected}
+            onToggleAll={() => void toggleSelectAllMatching()}
+          >
+            {slice(tabData("app")).map((a) => (
+              <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
+                <TableCell className="w-8 pr-0">
+                  <Checkbox
+                    checked={selected.has(a.id)}
+                    onCheckedChange={() => toggleSelect(a.id)}
+                    disabled={selectingAll}
+                  />
+                </TableCell>
+                <TableCell className="text-xs font-medium">{a.app_name || "—"}</TableCell>
+                <TableCell className="font-mono text-xs">{a.bundle_id || "—"}</TableCell>
+                <TableCell className="text-xs">{a.category || "—"}</TableCell>
+                <TableCell className="text-xs">{a.app_icp || "—"}</TableCell>
+                <TableCell className="w-8 pl-0">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-7 text-muted-foreground hover:text-destructive"
+                    onClick={() => openDelete([a.id])}
+                    aria-label={`Delete Asset ${a.app_name || a.id}`}
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+          </AssetCard>
+        </TabsContent>
+
+        {/* Service */}
+        <TabsContent value="service" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
+          {searchBox}
+          <AssetCard
+            cols={["", "Service", "Domain", "IP", "Port", "Status Code", "Title", "Fingerprint", "Authentication", ""]}
+            loaded={loaded}
+            total={total}
+            page={page}
+            size={size}
+            onSize={setSize}
+            onPage={setPage}
+            selected={selected}
+            selectingAll={selectingAll}
+            allMatchingSelected={allMatchingSelected}
+            onToggleAll={() => void toggleSelectAllMatching()}
+          >
+            {slice(tabData("service")).map((a) => {
+              const isHttp = a.service_type === "http";
+              const svc = a.service_name || (isHttp ? "http" : "") || a.service_type || "";
+              let domainCell: React.ReactNode = "—";
+              if (isHttp && a.url) {
+                domainCell = (
+                  <a
+                    href={a.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-blue-600 hover:underline dark:text-blue-400"
+                  >
+                    {a.domain || a.url}
+                  </a>
+                );
+              } else if (a.domain) {
+                domainCell = a.domain;
+              }
+              return (
+                <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
+                  <TableCell className="w-8 pr-0">
+                    <Checkbox
+                      checked={selected.has(a.id)}
+                      onCheckedChange={() => toggleSelect(a.id)}
+                      disabled={selectingAll}
+                    />
+                  </TableCell>
+                  <TableCell className="text-xs">
+                    <Badge variant={isHttp ? "default" : "secondary"} className="font-mono text-[10px]">
+                      {svc || "—"}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="max-w-[14rem] truncate font-mono text-xs" title={a.domain || a.url}>
+                    {domainCell}
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">{a.ip || "—"}</TableCell>
+                  <TableCell className="font-mono text-xs tabular-nums">{a.port || "—"}</TableCell>
+                  <TableCell>
+                    {a.status_code != null ? (
+                      <span className={cn("font-mono text-xs font-semibold tabular-nums", statusTone(a.status_code))}>
+                        {a.status_code}
+                      </span>
+                    ) : (
+                      "—"
+                    )}
+                  </TableCell>
+                  <TableCell className="max-w-[12rem] truncate text-xs" title={a.page_title}>
+                    {a.page_title || "—"}
+                  </TableCell>
+                  <TableCell>
+                    <Chips items={a.technologies ?? []} />
+                  </TableCell>
+                  <TableCell>
+                    {(a.auth ?? []).length === 0 ? (
+                      <span className="text-xs text-muted-foreground">—</span>
+                    ) : (
+                      (a.auth ?? []).map((authItem, i) => {
+                        const item = authItem as Record<string, string>;
+                        const label = item.type || item.username || "Authentication";
+                        return (
+                          <span key={i} className="inline-flex items-center gap-1 text-[11px]">
+                            <KeyRoundIcon className="size-3 text-muted-foreground" />
+                            <span className="font-mono">{label}</span>
+                          </span>
+                        );
+                      })
+                    )}
+                  </TableCell>
+                  <TableCell className="w-8 pl-0">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="size-7 text-muted-foreground hover:text-destructive"
+                      onClick={() => openDelete([a.id])}
+                      aria-label={`Delete Asset ${a.url || a.id}`}
+                    >
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </AssetCard>
+        </TabsContent>
+
+        {/* API */}
+        <TabsContent value="endpoint" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
+          {searchBox}
+          <AssetCard
+            cols={["", "Method", "Full address", "Parameter", ""]}
+            loaded={loaded}
+            total={total}
+            page={page}
+            size={size}
+            onSize={setSize}
+            onPage={setPage}
+            selected={selected}
+            selectingAll={selectingAll}
+            allMatchingSelected={allMatchingSelected}
+            onToggleAll={() => void toggleSelectAllMatching()}
+          >
+            {slice(tabData("endpoint")).map((a) => (
+              <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
+                <TableCell className="w-8 pr-0">
+                  <Checkbox
+                    checked={selected.has(a.id)}
+                    onCheckedChange={() => toggleSelect(a.id)}
+                    disabled={selectingAll}
+                  />
+                </TableCell>
+                <TableCell className="w-16">
+                  <MethodBadge method={a.method || ""} />
+                </TableCell>
+                <TableCell className="max-w-sm truncate font-mono text-xs" title={a.url}>
+                  {a.url || "—"}
+                </TableCell>
+                <TableCell>
+                  <Chips
+                    items={(a.params ?? []).map((p) => {
+                      const item = p as Record<string, string>;
+                      return item.name ? `${item.name}(${item.location || "?"})` : "?";
+                    })}
+                    mono
+                  />
+                </TableCell>
+                <TableCell className="w-8 pl-0">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-7 text-muted-foreground hover:text-destructive"
+                    onClick={() => openDelete([a.id])}
+                    aria-label={`Delete Asset ${a.url || a.id}`}
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+          </AssetCard>
+        </TabsContent>
+      </Tabs>
+
+      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("assets.confirmDeleteTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("assets.confirmDeleteDescription", { count: deleteIds.length })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                void confirmDelete();
+              }}
+              disabled={deleting}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deleting ? t("assets.deleting") : t("assets.confirmDelete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={!!companyDeleteTarget}
+        onOpenChange={(o) => {
+          if (!o) {
+            setCompanyDeleteTarget(null);
+            setCompanyDeleteAssets(false);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete enterprise · {companyDeleteTarget?.name}</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-3">
+                <p>This will permanently delete the enterprise and its asset scope configuration; cannot be undone.</p>
+                <label
+                  htmlFor="delete-assets-opt"
+                  className="flex cursor-pointer items-center gap-2.5 rounded-md border p-3 hover:bg-muted/50"
+                >
+                  <Checkbox
+                    id="delete-assets-opt"
+                    checked={companyDeleteAssets}
+                    onCheckedChange={(v) => setCompanyDeleteAssets(!!v)}
+                  />
+                  <span className="text-sm leading-snug">
+                    Also delete all assets under the enterprise
+                    <span className="block text-xs text-muted-foreground">If unchecked, keep assets and only remove affiliation</span>
+                  </span>
+                </label>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={companyDeleting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                void confirmDeleteCompany();
+              }}
+              disabled={companyDeleting}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {companyDeleting ? "Deleting...…" : "Confirm deletion"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
+function AssetCard({
+  cols,
+  loaded,
+  total,
+  page,
+  size,
+  onSize,
+  onPage,
+  selected,
+  selectingAll,
+  allMatchingSelected,
+  onToggleAll,
+  children,
+}: {
+  cols: string[];
+  loaded: boolean;
+  total: number;
+  page: number;
+  size: number;
+  onSize: React.Dispatch<React.SetStateAction<number>>;
+  onPage: React.Dispatch<React.SetStateAction<number>>;
+  selected?: Set<number>;
+  selectingAll?: boolean;
+  allMatchingSelected?: boolean;
+  onToggleAll?: () => void;
+  children: React.ReactNode;
+}) {
+  const { t } = useLocale();
+  const childRows = React.Children.toArray(children);
+  const pageCount = Math.max(1, Math.ceil(total / size));
+  const start = total === 0 ? 0 : page * size + 1;
+  const end = page * size + childRows.length;
+
+  const someSelected = selected != null && selected.size > 0;
+
+  return (
+    <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
+      <div className="min-h-0 flex-1 overflow-auto scrollbar-thin scrollbar-track-transparent">
+        <Table>
+          <TableHeader className="sticky top-0 z-10 bg-card">
+            <TableRow>
+              {cols.map((c, i) =>
+                c === "" && i === 0 && onToggleAll ? (
+                  <TableHead key={i} className="w-8 pr-0">
+                    <Checkbox
+                      checked={allMatchingSelected ? true : someSelected ? "indeterminate" : false}
+                      onCheckedChange={onToggleAll}
+                      disabled={selectingAll ? true : total === 0}
+                      aria-label={t("assets.selectAllFiltered", { count: total })}
+                    />
+                  </TableHead>
+                ) : (
+                  <TableHead key={c + i}>{c}</TableHead>
+                ),
+              )}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {childRows.length > 0 ? (
+              childRows
+            ) : (
+              <TableRow>
+                <TableCell colSpan={cols.length} className="py-12 text-center text-sm text-muted-foreground">
+                  {loaded ? "No data." : "Loading…"}
+                </TableCell>
+              </TableRow>
+            )}
+          </TableBody>
+        </Table>
+      </div>
+      {total > 0 && (
+        <div className="flex shrink-0 items-center gap-2 border-t px-3 py-1.5 text-xs text-muted-foreground">
+          <Select value={String(size)} onValueChange={(v) => onSize(Number(v))}>
+            <SelectTrigger size="sm" className="h-7 w-24">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {PAGE_SIZES.map((n) => (
+                  <SelectItem key={n} value={String(n)}>
+                    {n} / Page
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          <span className="tabular-nums">
+            {start}–{end} / {total}
+          </span>
+          {pageCount > 1 && (
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="icon"
+                className="size-7"
+                disabled={page <= 0}
+                onClick={() => onPage((p) => Math.max(0, p - 1))}
+              >
+                <ChevronLeftIcon />
+              </Button>
+              <span className="tabular-nums">
+                {page + 1} / {pageCount}
+              </span>
+              <Button
+                variant="outline"
+                size="icon"
+                className="size-7"
+                disabled={page + 1 >= pageCount}
+                onClick={() => onPage((p) => Math.min(pageCount - 1, p + 1))}
+              >
+                <ChevronRightIcon />
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function Chips({ items, mono }: { items: string[]; mono?: boolean }) {
+  const clean = items.filter(Boolean);
+  if (clean.length === 0) return <span className="text-xs text-muted-foreground">—</span>;
+  return (
+    <div className="flex flex-wrap gap-1">
+      {clean.map((s, i) => (
+        <Badge key={i} variant="outline" className={cn("text-[10px]", mono && "font-mono")}>
+          {s}
+        </Badge>
+      ))}
+    </div>
+  );
+}
+
+function CompanyAvatar({ name, logo }: { name: string; logo?: string }) {
+  const initial = (name.trim()[0] ?? "?").toUpperCase();
+  return (
+    <Avatar className="size-7 shrink-0">
+      {logo ? <AvatarImage src={logo} alt={name} /> : null}
+      <AvatarFallback className="text-xs">{initial}</AvatarFallback>
+    </Avatar>
+  );
+}
+
+function showScopeWarnings(warnings?: string[]) {
+  for (const warning of warnings ?? []) {
+    toast.warning(warning, { duration: 15000 });
+  }
+}
+
+function savedScopeRules(company: Company): CompanyScopeRule[] {
+  return (company.scope ?? [])
+    .map((scope) => ({ kind: scope.kind, value: scope.raw.trim() }))
+    .filter((scope) => scope.value);
+}
+
+function savedScopeText(company: Company): string {
+  return savedScopeRules(company)
+    .map((scope) => scope.value)
+    .join("\n");
+}
+
+function CompanyDialog({ onSaved }: { onSaved: () => void }) {
+  const [open, setOpen] = React.useState(false);
+  const [name, setName] = React.useState("");
+  const [scopeText, setScopeText] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const parsedScope = React.useMemo(() => parseCompanyScopeText(scopeText), [scopeText]);
+
+  React.useEffect(() => {
+    if (!open) return;
+    setName("");
+    setScopeText("");
+  }, [open]);
+
+  const submit = async () => {
+    if (!name.trim()) {
+      toast.error("Please enter enterprise name");
+      return;
+    }
+    if (parsedScope.errors.length > 0) {
+      toast.error("Please correct the invalid asset scope");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.createCompany(name.trim(), parsedScope.rules);
+      const added = res.scope_added ?? 0;
+      const invalid = res.scope_invalid ?? 0;
+      if (invalid > 0) toast.warning(`Enterprise created, added ${added} scope entries; ${invalid} invalid rows`);
+      else toast.success(`Enterprise created, added ${added} scope entries`);
+      setOpen(false);
+      onSaved();
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      if (/:\s*409$/.test(msg)) toast.error("Enterprise already exists, please choose a different name");
+      else toast.error(`Save failed: ${msg}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Sheet open={open} onOpenChange={setOpen}>
+      <SheetTrigger asChild>
+        <Button size="sm">
+          <BuildingIcon data-icon="inline-start" /> Add Enterprise
+        </Button>
+      </SheetTrigger>
+      <SheetContent className="w-full! max-w-none! gap-0 p-0 sm:w-[520px]! sm:max-w-[520px]!">
+        <SheetHeader className="border-b p-6">
+          <SheetTitle>Add Enterprise</SheetTitle>
+          <SheetDescription>Configure enterprise and its asset scope. Keywords are only Agent prompts and do not automatically assign assets.</SheetDescription>
+        </SheetHeader>
+        <div className="flex-1 overflow-y-auto p-6">
+          <FieldGroup>
+            <Field>
+              <FieldLabel htmlFor="cn-name">Enterprise Name</FieldLabel>
+              <Input
+                id="cn-name"
+                placeholder="e.g., Acme Corp (unique name)"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </Field>
+            <ScopeTextEditor id="cn-scope" value={scopeText} onValueChange={setScopeText} parsed={parsedScope} />
+          </FieldGroup>
+        </div>
+        <SheetFooter className="flex-row justify-end gap-2 border-t p-4">
+          <Button variant="outline" onClick={() => setOpen(false)} disabled={busy}>
+            Cancel
+          </Button>
+          <Button onClick={submit} disabled={busy || !name.trim() || parsedScope.errors.length > 0}>
+            {busy ? "Saving...…" : "Save"}
+          </Button>
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () => void }) {
+  const [open, setOpen] = React.useState(false);
+  const [scopeText, setScopeText] = React.useState("");
+  const [reason, setReason] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const preservedScopeRules = React.useMemo(() => savedScopeRules(company), [company]);
+  const parsedScope = React.useMemo(
+    () => parseCompanyScopeText(scopeText, { preservedRules: preservedScopeRules }),
+    [preservedScopeRules, scopeText],
+  );
+
+  React.useEffect(() => {
+    if (!open) return;
+    setScopeText(savedScopeText(company));
+    setReason("");
+  }, [open, company]);
+
+  const submit = async () => {
+    if (parsedScope.errors.length > 0) {
+      toast.error("Please correct the invalid asset scope");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.updateCompanyScope(company.id, parsedScope.rules, reason);
+      const errCount = res.invalid ?? 0;
+      if (errCount > 0) toast.warning(`Saved; ${errCount} invalid rows`);
+      else toast.success(`Scope updated, total ${res.added} items`);
+      showScopeWarnings(res.warnings);
+      setOpen(false);
+      onSaved();
+    } catch (e) {
+      toast.error(`Save failed: ${String((e as Error)?.message ?? e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button variant="outline" size="sm" className="h-7">
+          Edit
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Edit Asset Scope · {company.name}</DialogTitle>
+          <DialogDescription>
+            Editing will replace all existing scopes. ICP precisely matches assets; enterprise keywords serve only as Agent prompts.
+          </DialogDescription>
+        </DialogHeader>
+        <FieldGroup className="py-2">
+          <ScopeTextEditor
+            id={`edit-company-scope-${company.id}`}
+            value={scopeText}
+            onValueChange={setScopeText}
+            parsed={parsedScope}
+          />
+          <Field>
+            <FieldLabel htmlFor="es-reason">Ownership basis (optional)</FieldLabel>
+            <Input
+              id="es-reason"
+              placeholder="e.g., certificate / whois / ASN evidence"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </Field>
+        </FieldGroup>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => setOpen(false)} disabled={busy}>
+            Cancel
+          </Button>
+          <Button onClick={submit} disabled={busy || parsedScope.errors.length > 0}>
+            {busy ? "Saving...…" : "Overwrite Save"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function AppendScopeDialog({ company, onSaved }: { company: Company; onSaved: () => void }) {
+  const [open, setOpen] = React.useState(false);
+  const [scopeText, setScopeText] = React.useState("");
+  const [reason, setReason] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const parsedScope = React.useMemo(() => parseCompanyScopeText(scopeText), [scopeText]);
+
+  React.useEffect(() => {
+    if (!open) return;
+    setScopeText("");
+    setReason("");
+  }, [open]);
+
+  const submit = async () => {
+    if (parsedScope.rules.length === 0) {
+      toast.error("Please enter the range to add");
+      return;
+    }
+    if (parsedScope.errors.length > 0) {
+      toast.error("Please correct the invalid asset scope");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.addCompanyScope(company.id, parsedScope.rules, reason);
+      const errCount = res.invalid ?? 0;
+      if (errCount > 0) toast.warning(`Saved; ${errCount} invalid rows`);
+      else toast.success(`Added ${res.added} scope entries`);
+      showScopeWarnings(res.warnings);
+      setOpen(false);
+      onSaved();
+    } catch (e) {
+      toast.error(`Save failed: ${String((e as Error)?.message ?? e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button variant="outline" size="sm" className="h-7">
+          Add
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Add Asset Scope · {company.name}</DialogTitle>
+          <DialogDescription>The new range will be added to the existing scope. ICP precisely matches assets; enterprise keywords serve only as Agent prompts.</DialogDescription>
+        </DialogHeader>
+        <FieldGroup className="py-2">
+          <ScopeTextEditor
+            id={`append-company-scope-${company.id}`}
+            value={scopeText}
+            onValueChange={setScopeText}
+            parsed={parsedScope}
+          />
+          <Field>
+            <FieldLabel htmlFor="as-reason">Ownership basis (optional)</FieldLabel>
+            <Input
+              id="as-reason"
+              placeholder="e.g., certificate / whois / ASN evidence"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </Field>
+        </FieldGroup>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => setOpen(false)} disabled={busy}>
+            Cancel
+          </Button>
+          <Button onClick={submit} disabled={busy || parsedScope.rules.length === 0 || parsedScope.errors.length > 0}>
+            {busy ? "Saving...…" : "Add"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

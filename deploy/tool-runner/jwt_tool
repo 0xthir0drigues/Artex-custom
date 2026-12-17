@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+
+export PYTHONPATH="/opt/artex/jwt-tool/vendor:/opt/artex/python${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 /opt/artex/jwt-tool/app/jwt_tool.py "$@"
